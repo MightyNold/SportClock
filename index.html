@@ -438,6 +438,7 @@
   #run-alarm { position: absolute; inset: 0; z-index: 5; background: var(--phase); color: var(--bg); display: flex; flex-direction: column; justify-content: center;
     padding: calc(24px + env(safe-area-inset-top)) 24px calc(24px + env(safe-area-inset-bottom)); cursor: pointer; animation: alarm 1s steps(2, jump-none) infinite; }
   @keyframes alarm { 0% { background: var(--phase); color: var(--bg); } 100% { background: var(--bg); color: var(--phase); } }
+  #run-alarm.go { animation: none; } /* the three beeps before an effort: steady screen, big 3-2-1 */
   #run-alarm > * { width: 100%; max-width: 472px; margin-left: auto; margin-right: auto; }
   #run-alarm .a-title { font-family: var(--display); font-size: 46px; line-height: 1.05; }
   #run-alarm .a-over { font-family: var(--display); font-size: min(40vw, 26vh, 210px); line-height: .9; font-variant-numeric: tabular-nums; margin: 6px 0 14px; }
@@ -520,7 +521,7 @@
         </div>
         <div class="fld qprep"><label for="quick-prep-in">Préparation<small id="quick-prep-hint"></small></label>
           <div class="qstep row" data-q="prep"><button data-d="-5">− 5 s</button><input id="quick-prep-in" inputmode="decimal"><button data-d="5">+ 5 s</button></div></div>
-        <label class="setting"><span><b>Attendre mon appui entre les phases</b><small>Une alarme sonne en plein écran à chaque fin de phase, jusqu'à votre appui.</small></span><span class="switch"><input type="checkbox" data-s="waitTap"><span></span></span></label>
+        <label class="setting"><span><b>Attendre mon appui entre les phases</b><small>Une alarme sonne en plein écran à chaque fin de phase, jusqu'à votre appui. L'effort part ensuite après 3 bips.</small></span><span class="switch"><input type="checkbox" data-s="waitTap"><span></span></span></label>
         <div class="qfoot">
           <p class="summary" id="quick-summary"></p>
           <div class="btn-row">
@@ -662,7 +663,7 @@
 
       <h2>Pendant la séance</h2>
       <div class="section" style="padding:2px 16px">
-        <label class="setting"><span><b>Attendre mon appui entre les phases</b><small>À la fin de l'effort ou du repos, une alarme sonne en plein écran jusqu'à ce que vous touchiez l'écran. Sinon les phases s'enchaînent toutes seules.</small></span><span class="switch"><input type="checkbox" data-s="waitTap"><span></span></span></label>
+        <label class="setting"><span><b>Attendre mon appui entre les phases</b><small>À la fin de l'effort ou du repos, une alarme sonne en plein écran jusqu'à ce que vous touchiez l'écran ; l'effort part ensuite après 3 bips. Sinon les phases s'enchaînent toutes seules.</small></span><span class="switch"><input type="checkbox" data-s="waitTap"><span></span></span></label>
         <label class="setting"><span><b>Garder l'écran allumé</b></span><span class="switch"><input type="checkbox" data-s="wakelock"><span></span></span></label>
         <label class="setting"><span><b>Toucher les chiffres pour mettre en pause</b></span><span class="switch"><input type="checkbox" data-s="tapPause"><span></span></span></label>
         <label class="setting"><span><b>Glisser pour changer de phase</b><small>Vers la gauche : phase suivante. Vers la droite : précédente.</small></span><span class="switch"><input type="checkbox" data-s="swipe"><span></span></span></label>
@@ -742,7 +743,7 @@
   <div id="run-alarm" class="hidden" role="button" tabindex="0" aria-live="assertive">
     <div class="a-title" id="alarm-title"></div>
     <div class="a-over" id="alarm-over">+0:00</div>
-    <div class="a-cta">Touchez l'écran pour continuer</div>
+    <div class="a-cta" id="alarm-cta"></div>
     <div class="a-next" id="alarm-next"></div>
     <button class="a-stop" id="alarm-stop">Arrêter la séance</button>
   </div>
@@ -1513,25 +1514,36 @@ function update() {
   }
   render();
 }
-/* End-of-phase alarm (option "Attendre mon appui"): rings on the whole screen until the user touches it. */
+/* End-of-phase alarm (option "Attendre mon appui"): rings on the whole screen until the user touches it.
+   An effort then never starts by surprise: three beeps, one per second, and it begins (unless the countdown sound is set to none). */
 const ENDED = { work: 'Effort terminé', rest: 'Repos terminé', setrest: 'Repos terminé', blockrest: 'Récupération terminée', amrap: 'Temps écoulé', fortime: 'Temps écoulé' };
 function ring(over) {
   const s = runState, ph = s.phases[s.idx], nx = s.phases[s.idx + 1];
   if (!s.alarm) {
     s.alarm = { n: -1 };
     const title = ENDED[ph.kind] || 'Phase terminée';
-    $('#alarm-title').textContent = title;
+    $('#alarm-title').textContent = title; $('#alarm-cta').textContent = "Touchez l'écran pour continuer"; $('#run-alarm').classList.remove('go');
     $('#alarm-next').textContent = `Ensuite : ${nx.kind === 'work' && nx.ex ? nx.ex : nx.label || PHASE[nx.kind].label}${nx.manual ? '' : ', ' + fmt(nx.dur)}`;
     $('#run-alarm').classList.remove('hidden');
     render(); setTimeout(() => s === runState && s.alarm && say(title), 500);
   }
+  if (s.alarm.goAt) { const sec = Math.ceil((s.alarm.goAt - Date.now()) / 1000);
+    if (sec <= 0) return enterPhase(s.idx + 1);
+    if (sec !== s.alarm.n) { s.alarm.n = sec; $('#alarm-over').textContent = sec; snd().tick(); buzz(60); }
+    return; }
   const k = Math.floor(over / 1.4);
   if (k !== s.alarm.n && over < 180) { s.alarm.n = k; // one burst every 1.4 s, for 3 minutes at most
     if (settings.beeps) [0, .18, .36].forEach(w => tone(1560, .13, { type: 'square', vol: .9, when: w }));
     buzz([250, 120, 250]); }
   $('#alarm-over').textContent = '+' + fmt(Math.floor(over));
 }
-function ackAlarm() { const s = runState; if (s?.alarm && !s.done) enterPhase(s.idx + 1); }
+function ackAlarm() {
+  const s = runState, a = s?.alarm; if (!a || s.done || a.goAt) return;
+  if (!+settings.cdLen || !isWork(s.phases[s.idx + 1].kind)) return enterPhase(s.idx + 1);
+  a.goAt = Date.now() + 3000;
+  $('#alarm-title').textContent = 'Préparez-vous'; $('#alarm-cta').textContent = 'Départ après les 3 bips'; $('#run-alarm').classList.add('go');
+  update();
+}
 $('#run-alarm').onclick = ackAlarm;
 $('#alarm-stop').onclick = e => { e.stopPropagation(); stopRun(); };
 /* Every animation frame only the two progress bars move (transforms: no layout). The logic and the rest of the screen run when the
@@ -1592,7 +1604,7 @@ function render() {
 }
 function togglePause() {
   const s = runState; if (!s || s.done) return;
-  if (s.paused) { s.phaseStart += Date.now() - s.pausedAt; s.paused = false; lockScreen(); say('Reprise'); bgWake(); }
+  if (s.paused) { const d = Date.now() - s.pausedAt; s.phaseStart += d; if (s.alarm?.goAt) s.alarm.goAt += d; s.paused = false; lockScreen(); say('Reprise'); bgWake(); }
   else { s.paused = true; s.pausedAt = Date.now(); say('Pause'); }
   if ('mediaSession' in navigator) try { navigator.mediaSession.playbackState = s.paused ? 'paused' : 'playing'; } catch {}
   saveSnap(); render();
